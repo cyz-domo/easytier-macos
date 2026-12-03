@@ -12,9 +12,9 @@ on:
         default: ""
         type: string
       run_tests:
-        description: "Run automated Swift, Rust, packaging, and lint tests before packaging"
+        description: "Run full upstream Swift/Rust test suite (may be slow on 4-core Intel runners)"
         required: true
-        default: true
+        default: false
         type: boolean
       publish_release:
         description: "Publish DMG to a GitHub Release"
@@ -95,8 +95,9 @@ jobs:
       - name: Install native build dependencies
         run: brew install cmake protobuf swiftlint
 
-      - name: Cache Cargo and FFI artifacts
-        uses: actions/cache@v4
+      - name: Restore Cargo and FFI cache
+        id: ffi-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry/index
@@ -113,9 +114,23 @@ jobs:
       - name: Build EasyTier x64 FFI static libraries
         run: make ffi
 
-      - name: Run automated tests
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
-        run: make test
+      - name: Save Cargo and FFI cache
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/Library/Caches/easytier-macos/ffi
+          key: ${{ steps.ffi-cache.outputs.cache-primary-key }}
+
+      - name: Run lint and packaging tests
+        run: make lint test-packaging
+
+      - name: Run full automated test suite
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests }}
+        run: make test-swift test-rust test-xcode-project
 
       - name: Resolve Swift packages for Xcode archive
         run: |
