@@ -42,7 +42,6 @@ jobs:
       EASYTIER_BUILD_CONFIGURATION: release
       EASYTIER_ARTIFACTS_DIR: ${{ github.workspace }}/.build/artifacts
       EASYTIER_EXPORT_APP_DIR: ${{ github.workspace }}/.build/artifacts/EasyTier.app
-      EASYTIER_APP_PRODUCTS_DIR: ${{ runner.temp }}/EasyTierAppProducts
       SWIFT_BUILD_DIR: ${{ github.workspace }}/.build/AppProducts/SwiftBuild
 
     steps:
@@ -131,6 +130,7 @@ jobs:
       - name: Build ad-hoc signed x64 App and DMG
         id: package
         env:
+          EASYTIER_APP_PRODUCTS_DIR: ${{ runner.temp }}/EasyTierAppProducts
           EASYTIER_APP_VERSION: ${{ inputs.app_version || '' }}
           EASYTIER_XCODE_SKIP_FFI_BUILD: "1"
         run: |
