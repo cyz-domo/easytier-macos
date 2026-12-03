@@ -48,15 +48,20 @@ package protocol GatewayCredentialStoring: Sendable {
 
 package actor SystemGatewayCredentialStore: GatewayCredentialStoring {
     private static let service = "com.kkrainbow.easytier.gateway.dns-credentials"
+    private let useDataProtectionKeychain: Bool
 
-    package init() {}
+    package init(useDataProtectionKeychain: Bool = !EasyTierSigningMode.isCurrentProcessAdHoc) {
+        self.useDataProtectionKeychain = useDataProtectionKeychain
+    }
 
     package func save(_ secret: GatewayCredentialSecret, id: String) throws {
         let data = try JSONEncoder().encode(secret)
-        let attributes: [String: Any] = [
+        var attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
+        if useDataProtectionKeychain {
+            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
         let status = SecItemUpdate(query(id: id) as CFDictionary, attributes as CFDictionary)
         if status == errSecSuccess { return }
         guard status == errSecItemNotFound else {
@@ -64,7 +69,9 @@ package actor SystemGatewayCredentialStore: GatewayCredentialStoring {
         }
         var add = query(id: id)
         add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        if useDataProtectionKeychain {
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
         let addStatus = SecItemAdd(add as CFDictionary, nil)
         guard addStatus == errSecSuccess else {
             throw GatewayCredentialStoreError.keychain(addStatus)
@@ -120,13 +127,16 @@ package actor SystemGatewayCredentialStore: GatewayCredentialStoring {
     }
 
     private func query(id: String) -> [String: Any] {
-        [
+        var result: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.service,
             kSecAttrAccount as String: id,
-            kSecUseDataProtectionKeychain as String: true,
             kSecAttrSynchronizable as String: false,
         ]
+        if useDataProtectionKeychain {
+            result[kSecUseDataProtectionKeychain as String] = true
+        }
+        return result
     }
 }
 

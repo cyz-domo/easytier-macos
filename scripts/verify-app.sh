@@ -3,6 +3,7 @@ set -euo pipefail
 
 APP_PATH="${1:-}"
 VERIFY_STAGE="${2:-signed}"
+EXPECTED_ARCH="${EASYTIER_EXPECTED_ARCH:-arm64}"
 GUI_BINARY=""
 HELPER_BINARY=""
 GATEWAY_HELPER_BINARY=""
@@ -28,10 +29,23 @@ REQUIRED_GATEWAY_SYMBOLS=(
   gateway_request_renewal
 )
 
-if [[ -z "$APP_PATH" || ( "$VERIFY_STAGE" != "signed" && "$VERIFY_STAGE" != "notarized" ) ]]; then
-  echo "Usage: scripts/verify-app.sh /path/to/EasyTier.app [signed|notarized]" >&2
+if [[ -z "$APP_PATH" || ( "$VERIFY_STAGE" != "signed" && "$VERIFY_STAGE" != "notarized" && "$VERIFY_STAGE" != "adhoc" ) ]]; then
+  echo "Usage: scripts/verify-app.sh /path/to/EasyTier.app [signed|notarized|adhoc]" >&2
   exit 2
 fi
+
+case "$EXPECTED_ARCH" in
+  arm64|ARM64|aarch64)
+    EXPECTED_ARCH="arm64"
+    ;;
+  x86_64|X86_64|x64|X64)
+    EXPECTED_ARCH="x86_64"
+    ;;
+  *)
+    echo "Unsupported EASYTIER_EXPECTED_ARCH: $EXPECTED_ARCH" >&2
+    exit 2
+    ;;
+esac
 
 fail() {
   echo "$1" >&2
@@ -202,12 +216,18 @@ verify_app_bundle() {
   [[ "$build_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fail "EasyTierBuildTime must be an ISO-8601 UTC timestamp: $build_time"
 
   local sparkle_feed_url sparkle_public_key scheduled_interval
-  sparkle_feed_url="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$APP_PATH/Contents/Info.plist")" || fail "Packaged app must include SUFeedURL."
-  sparkle_public_key="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$APP_PATH/Contents/Info.plist")" || fail "Packaged app must include SUPublicEDKey."
-  scheduled_interval="$(/usr/libexec/PlistBuddy -c 'Print :SUScheduledCheckInterval' "$APP_PATH/Contents/Info.plist")" || fail "Packaged app must include SUScheduledCheckInterval."
-  [[ "$sparkle_feed_url" == https://* ]] || fail "SUFeedURL must use HTTPS: $sparkle_feed_url"
-  [[ "$sparkle_public_key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || fail "SUPublicEDKey is not a base64 Ed25519 public key."
-  [[ "$scheduled_interval" == "86400" ]] || fail "SUScheduledCheckInterval must be 86400: $scheduled_interval"
+  if [[ "$VERIFY_STAGE" == "adhoc" ]]; then
+    local signing_mode
+    signing_mode="$(/usr/libexec/PlistBuddy -c 'Print :EasyTierSigningMode' "$APP_PATH/Contents/Info.plist" 2>/dev/null || true)"
+    [[ "$signing_mode" == "adhoc" ]] || fail "Ad-hoc app must declare EasyTierSigningMode=adhoc in Info.plist; found: $signing_mode"
+  else
+    sparkle_feed_url="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$APP_PATH/Contents/Info.plist")" || fail "Packaged app must include SUFeedURL."
+    sparkle_public_key="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$APP_PATH/Contents/Info.plist")" || fail "Packaged app must include SUPublicEDKey."
+    scheduled_interval="$(/usr/libexec/PlistBuddy -c 'Print :SUScheduledCheckInterval' "$APP_PATH/Contents/Info.plist")" || fail "Packaged app must include SUScheduledCheckInterval."
+    [[ "$sparkle_feed_url" == https://* ]] || fail "SUFeedURL must use HTTPS: $sparkle_feed_url"
+    [[ "$sparkle_public_key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || fail "SUPublicEDKey is not a base64 Ed25519 public key."
+    [[ "$scheduled_interval" == "86400" ]] || fail "SUScheduledCheckInterval must be 86400: $scheduled_interval"
+  fi
 
   local bool_key bool_value
   for bool_key in SUEnableAutomaticChecks SUVerifyUpdateBeforeExtraction SURequireSignedFeed; do
@@ -256,9 +276,14 @@ verify_app_bundle() {
   gateway_helper_bundle_identifier="$(sfltool csinfo "$GATEWAY_HELPER_BINARY" 2>/dev/null | sed -n 's/^Bundle Identifier: //p')"
   [[ "$gateway_helper_bundle_identifier" == "com.coldkiller.gateway.helper" ]] || fail "Unexpected Gateway helper bundle identifier: $gateway_helper_bundle_identifier"
 
-  verify_keychain_signing
-  codesign --verify --deep --strict --verbose=2 "$APP_PATH" >/dev/null
-  verify_developer_id_signatures
+  if [[ "$VERIFY_STAGE" == "adhoc" ]]; then
+    codesign --verify --deep --strict --verbose=2 "$APP_PATH" >/dev/null
+    echo "App, helper, and Sparkle components passed ad-hoc signature integrity checks."
+  else
+    verify_keychain_signing
+    codesign --verify --deep --strict --verbose=2 "$APP_PATH" >/dev/null
+    verify_developer_id_signatures
+  fi
 }
 
 verify_binary_symbols() {
@@ -269,9 +294,9 @@ verify_binary_symbols() {
   [[ -n "$gui_archs" ]] || fail "Could not determine architectures for $GUI_BINARY."
   [[ -n "$helper_archs" ]] || fail "Could not determine architectures for $HELPER_BINARY."
   [[ -n "$gateway_helper_archs" ]] || fail "Could not determine architectures for $GATEWAY_HELPER_BINARY."
-  [[ "$gui_archs" == "arm64" ]] || fail "EasyTierMac release must be ARM64-only; found: $gui_archs"
-  [[ "$helper_archs" == "arm64" ]] || fail "EasyTierPrivilegedHelper release must be ARM64-only; found: $helper_archs"
-  [[ "$gateway_helper_archs" == "arm64" ]] || fail "GatewayPrivilegedHelper release must be ARM64-only; found: $gateway_helper_archs"
+  [[ "$gui_archs" == "$EXPECTED_ARCH" ]] || fail "EasyTierMac release must match architecture $EXPECTED_ARCH; found: $gui_archs"
+  [[ "$helper_archs" == "$EXPECTED_ARCH" ]] || fail "EasyTierPrivilegedHelper release must match architecture $EXPECTED_ARCH; found: $helper_archs"
+  [[ "$gateway_helper_archs" == "$EXPECTED_ARCH" ]] || fail "GatewayPrivilegedHelper release must match architecture $EXPECTED_ARCH; found: $gateway_helper_archs"
 
   for symbol in "${REQUIRED_SHARED_FFI_SYMBOLS[@]}"; do
     ! has_symbol "$GUI_BINARY" "$symbol" "$gui_archs" || fail "EasyTierMac must not contain shared FFI symbol: $symbol"

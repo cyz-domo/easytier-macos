@@ -1,0 +1,196 @@
+name: macOS x64 App (Ad-Hoc)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: "App version override (leave blank to use tag or CHANGELOG.md)"
+        required: false
+        default: ""
+        type: string
+      run_tests:
+        description: "Run automated Swift, Rust, packaging, and lint tests before packaging"
+        required: true
+        default: true
+        type: boolean
+      publish_release:
+        description: "Publish DMG to a GitHub Release"
+        required: true
+        default: false
+        type: boolean
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-x64-adhoc-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-x64:
+    name: Build EasyTier macOS x64 (Ad-Hoc)
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    env:
+      EASYTIER_TARGET_ARCH: x86_64
+      EASYTIER_BUILD_CONFIGURATION: release
+      EASYTIER_ARTIFACTS_DIR: ${{ github.workspace }}/.build/artifacts
+      EASYTIER_EXPORT_APP_DIR: ${{ github.workspace }}/.build/artifacts/EasyTier.app
+      EASYTIER_APP_PRODUCTS_DIR: ${{ runner.temp }}/EasyTierAppProducts
+      SWIFT_BUILD_DIR: ${{ github.workspace }}/.build/AppProducts/SwiftBuild
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(python3 - <<'PY'
+          import glob
+          import os
+          import re
+
+          def version(path):
+              match = re.search(r'Xcode_(\d+(?:\.\d+)*)\.app$', path)
+              if not match:
+                  return ()
+              return tuple(int(part) for part in match.group(1).split('.'))
+
+          candidates = glob.glob('/Applications/Xcode_26*.app')
+          if candidates:
+              print(max(candidates, key=version))
+          elif os.path.isdir('/Applications/Xcode.app'):
+              print('/Applications/Xcode.app')
+          PY
+          )"
+          if [[ -z "$XCODE_APP" ]]; then
+            echo "Xcode 26 is required but was not found." >&2
+            exit 1
+          fi
+          TARGET_DEVELOPER_DIR="$XCODE_APP/Contents/Developer"
+          XCODE_VERSION="$(DEVELOPER_DIR="$TARGET_DEVELOPER_DIR" xcodebuild -version | awk '/^Xcode / { print $2 }')"
+          if [[ "${XCODE_VERSION%%.*}" != "26" ]]; then
+            echo "Xcode 26 is required, but $XCODE_APP contains Xcode $XCODE_VERSION." >&2
+            exit 1
+          fi
+          sudo xcode-select -s "$TARGET_DEVELOPER_DIR"
+          uname -m
+          xcodebuild -version
+          swift --version
+
+      - name: Setup Rust stable toolchain (x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Install native build dependencies
+        run: brew install cmake protobuf swiftlint
+
+      - name: Cache Cargo and FFI artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/Library/Caches/easytier-macos/ffi
+          key: easytier-x64-ffi-${{ hashFiles('Vendor/EasyTier/Cargo.lock', 'Rust/EasyTierGuiFFI/Cargo.lock', 'scripts/build-ffi.sh') }}
+          restore-keys: |
+            easytier-x64-ffi-
+
+      - name: Bootstrap toolchain
+        run: make bootstrap
+
+      - name: Build EasyTier x64 FFI static libraries
+        run: make ffi
+
+      - name: Run automated tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: make test
+
+      - name: Resolve Swift packages for Xcode archive
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project EasyTier.xcodeproj \
+            -clonedSourcePackagesDirPath "$SWIFT_BUILD_DIR" \
+            -onlyUsePackageVersionsFromResolvedFile
+
+      - name: Reclaim Rust target disk space before Xcode archive
+        run: rm -rf Rust/EasyTierGuiFFI/target
+
+      - name: Build ad-hoc signed x64 App and DMG
+        id: package
+        env:
+          EASYTIER_APP_VERSION: ${{ inputs.app_version || '' }}
+          EASYTIER_XCODE_SKIP_FFI_BUILD: "1"
+        run: |
+          set -euo pipefail
+          ./scripts/build.sh package-adhoc
+          DMG_FILE="$(find .build/artifacts -maxdepth 1 -name 'EasyTier-macOS-X64-*.dmg' | head -n 1)"
+          SHA_FILE="${DMG_FILE}.sha256"
+          [[ -f "$DMG_FILE" && -f "$SHA_FILE" ]] || {
+            echo "Expected x64 DMG and SHA256 artifacts were not produced." >&2
+            exit 1
+          }
+          APP_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' .build/artifacts/EasyTier.app/Contents/Info.plist)"
+          echo "dmg_path=$DMG_FILE" >> "$GITHUB_OUTPUT"
+          echo "sha_path=$SHA_FILE" >> "$GITHUB_OUTPUT"
+          echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Upload x64 DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EasyTier-macOS-X64-v${{ steps.package.outputs.app_version }}-adhoc
+          path: |
+            .build/artifacts/EasyTier-macOS-X64-*.dmg
+            .build/artifacts/EasyTier-macOS-X64-*.dmg.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish x64 DMG to GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DMG_PATH: ${{ steps.package.outputs.dmg_path }}
+          SHA_PATH: ${{ steps.package.outputs.sha_path }}
+          APP_VERSION: ${{ steps.package.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            RELEASE_TAG="$GITHUB_REF_NAME"
+          else
+            RELEASE_TAG="v${APP_VERSION}-x64"
+          fi
+          NOTES=$(cat <<EOF
+          EasyTier for macOS (Intel x86_64, ad-hoc signed build, v${APP_VERSION}).
+
+          ### Requirements
+          - Intel (x86_64) Mac running macOS 15.0 (Sequoia) or later.
+
+          ### First Launch (Ad-Hoc Signed Build)
+          Because this community build is ad-hoc signed without an Apple Developer ID certificate or notarization, clear the quarantine attribute after dragging \`EasyTier.app\` into \`/Applications\`:
+
+          \`\`\`bash
+          xattr -cr /Applications/EasyTier.app
+          \`\`\`
+
+          In-app Sparkle auto-updates are disabled in this build to avoid replacing the Intel binary with upstream ARM64 releases.
+          EOF
+          )
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$DMG_PATH" "$SHA_PATH" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$DMG_PATH" "$SHA_PATH" \
+              --title "EasyTier v${APP_VERSION} (macOS x64 Ad-Hoc)" \
+              --notes "$NOTES"
+          fi

@@ -30,6 +30,8 @@
     <string>$(EASYTIER_CORE_TAG)</string>
     <key>EasyTierGUICommit</key>
     <string>$(EASYTIER_GUI_COMMIT)</string>
+    <key>EasyTierSigningMode</key>
+    <string>$(EASYTIER_SIGNING_MODE)</string>
     <key>GatewayBuildTime</key>
     <string>$(GATEWAY_BUILD_TIME)</string>
     <key>GatewayCommit</key>

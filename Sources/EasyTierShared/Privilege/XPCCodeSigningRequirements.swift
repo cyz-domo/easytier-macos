@@ -5,18 +5,15 @@ package enum EasyTierXPCCodeSigningRequirements {
     package static func requirement(forPeerIdentifier identifier: String) throws -> String {
         let teamIdentifier = try currentTeamIdentifier()
 #if DEBUG
-        return try requirement(
-            peerIdentifier: identifier,
-            teamIdentifier: teamIdentifier,
-            allowIdentifierOnly: true
-        )
+        let allowIdentifierOnly = true
 #else
+        let allowIdentifierOnly = EasyTierSigningMode.isCurrentProcessAdHoc
+#endif
         return try requirement(
             peerIdentifier: identifier,
             teamIdentifier: teamIdentifier,
-            allowIdentifierOnly: false
+            allowIdentifierOnly: allowIdentifierOnly
         )
-#endif
     }
 
     package static func requirement(

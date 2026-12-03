@@ -244,11 +244,18 @@ package struct NetworkSecretKeychainNamespace: Sendable {
     package var service: String
     package var accessGroup: String?
     package var accountPrefix: String
+    package var useDataProtectionKeychain: Bool
 
-    package init(service: String, accessGroup: String? = nil, accountPrefix: String = "") {
+    package init(
+        service: String,
+        accessGroup: String? = nil,
+        accountPrefix: String = "",
+        useDataProtectionKeychain: Bool = true
+    ) {
         self.service = service
         self.accessGroup = accessGroup
         self.accountPrefix = accountPrefix
+        self.useDataProtectionKeychain = useDataProtectionKeychain
     }
 
     fileprivate func account(for config: NetworkConfig) -> String {
@@ -277,12 +284,14 @@ public final class SystemNetworkSecretStore: NetworkSecretStore, @unchecked Send
     public convenience init(
         authenticationActivityObserver: (any NetworkSecretAuthenticationActivityObserver)? = nil
     ) {
+        let useDataProtectionKeychain = !EasyTierSigningMode.isCurrentProcessAdHoc
         self.init(
             keychain: SystemNetworkSecretKeychainClient(),
             authenticator: SystemNetworkSecretAuthenticator(),
             namespace: NetworkSecretKeychainNamespace(
                 service: Self.service,
-                accessGroup: Self.currentAccessGroup()
+                accessGroup: useDataProtectionKeychain ? Self.currentAccessGroup() : nil,
+                useDataProtectionKeychain: useDataProtectionKeychain
             ),
             authenticationActivityObserver: authenticationActivityObserver
         )
@@ -474,7 +483,9 @@ public final class SystemNetworkSecretStore: NetworkSecretStore, @unchecked Send
         let data = Data(secret.utf8)
         let updateAttributes = itemUpdateAttributes(data: data, displayName: displayName)
         var updateQuery = baseQuery(account: account)
-        updateQuery[kSecUseAuthenticationContext as String] = context
+        if namespace.useDataProtectionKeychain {
+            updateQuery[kSecUseAuthenticationContext as String] = context
+        }
 
         let updateStatus = keychain.update(updateQuery, attributes: updateAttributes)
         if updateStatus == errSecSuccess { return }
@@ -516,7 +527,9 @@ public final class SystemNetworkSecretStore: NetworkSecretStore, @unchecked Send
         var query = baseQuery(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
-        query[kSecUseAuthenticationContext as String] = context
+        if namespace.useDataProtectionKeychain {
+            query[kSecUseAuthenticationContext as String] = context
+        }
         return keychain.copyMatching(query)
     }
 
@@ -533,6 +546,9 @@ public final class SystemNetworkSecretStore: NetworkSecretStore, @unchecked Send
         case errSecInteractionNotAllowed:
             return .interactionRequired
         case errSecItemNotFound:
+            guard namespace.useDataProtectionKeychain else {
+                return .absent
+            }
             // macOS can hide ACL-protected items from metadata-only queries when UI is disabled.
             return try protectedItemPresence(account: account)
         default:
@@ -571,15 +587,22 @@ public final class SystemNetworkSecretStore: NetworkSecretStore, @unchecked Send
             kSecAttrService as String: namespace.service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: false,
-            kSecUseDataProtectionKeychain as String: true,
         ]
-        if let accessGroup = namespace.accessGroup {
-            query[kSecAttrAccessGroup as String] = accessGroup
+        if namespace.useDataProtectionKeychain {
+            query[kSecUseDataProtectionKeychain as String] = true
+            if let accessGroup = namespace.accessGroup {
+                query[kSecAttrAccessGroup as String] = accessGroup
+            }
         }
         return query
     }
 
     private func itemAddAttributes(data: Data, displayName: String) throws -> [String: Any] {
+        var attributes = itemUpdateAttributes(data: data, displayName: displayName)
+        guard namespace.useDataProtectionKeychain else {
+            return attributes
+        }
+
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(
             nil,
@@ -592,7 +615,6 @@ public final class SystemNetworkSecretStore: NetworkSecretStore, @unchecked Send
             )
         }
 
-        var attributes = itemUpdateAttributes(data: data, displayName: displayName)
         attributes[kSecAttrAccessControl as String] = access
         return attributes
     }
@@ -607,7 +629,9 @@ public final class SystemNetworkSecretStore: NetworkSecretStore, @unchecked Send
 
     private func delete(account: String, context: LAContext) -> OSStatus {
         var query = baseQuery(account: account)
-        query[kSecUseAuthenticationContext as String] = context
+        if namespace.useDataProtectionKeychain {
+            query[kSecUseAuthenticationContext as String] = context
+        }
         return keychain.delete(query)
     }
 

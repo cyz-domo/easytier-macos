@@ -12,7 +12,7 @@ package enum PrivilegedHelperClientRequirement {
         #if DEBUG
         debug
         #else
-        release
+        EasyTierSigningMode.isCurrentProcessAdHoc ? debug : release
         #endif
     }
 }

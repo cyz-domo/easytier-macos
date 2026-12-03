@@ -24,5 +24,7 @@
     <string>$(GATEWAY_COMMIT)</string>
     <key>GatewayVersion</key>
     <string>$(GATEWAY_VERSION)</string>
+    <key>EasyTierSigningMode</key>
+    <string>$(EASYTIER_SIGNING_MODE)</string>
 </dict>
 </plist>

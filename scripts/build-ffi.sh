@@ -24,15 +24,16 @@ EXPECTED_CORE_REVISION="${EASYTIER_CORE_REVISION:-}"
 # Xcode launched from Finder does not inherit Cargo or Homebrew shell paths.
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-case "$(uname -m)" in
-  arm64)
+TARGET_ARCH="${EASYTIER_TARGET_ARCH:-$(uname -m)}"
+case "$TARGET_ARCH" in
+  arm64|ARM64|aarch64)
     TARGET_TRIPLE="aarch64-apple-darwin"
     ;;
-  x86_64)
+  x86_64|X86_64|x64|X64)
     TARGET_TRIPLE="x86_64-apple-darwin"
     ;;
   *)
-    echo "Unsupported macOS architecture: $(uname -m)" >&2
+    echo "Unsupported macOS architecture: $TARGET_ARCH" >&2
     exit 1
     ;;
 esac

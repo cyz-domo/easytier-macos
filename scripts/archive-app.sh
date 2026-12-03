@@ -21,6 +21,9 @@ GATEWAY_SOURCE_VERSION="${GATEWAY_VERSION:-}"
 CODE_SIGN_IDENTITY="${EASYTIER_CODESIGN_IDENTITY:-}"
 CODE_SIGN_KEYCHAIN="${EASYTIER_CODESIGN_KEYCHAIN:-}"
 PROVISIONING_PROFILE="${EASYTIER_PROVISIONING_PROFILE:-}"
+SIGNING_MODE="${EASYTIER_SIGNING_MODE:-developer-id}"
+TARGET_ARCH_INPUT="${EASYTIER_TARGET_ARCH:-}"
+TARGET_ARCH="arm64"
 SPARKLE_FEED_URL="${EASYTIER_SPARKLE_FEED_URL:-https://socoldkiller.github.io/easytier-macos/appcast.xml}"
 SPARKLE_PUBLIC_ED_KEY="${EASYTIER_SPARKLE_PUBLIC_ED_KEY:-}"
 CLEAN_HELPER_STATE="${EASYTIER_CLEAN_HELPER_STATE:-0}"
@@ -164,6 +167,48 @@ configure_source_packages_dir() {
 }
 
 validate_signing_inputs() {
+  case "$SIGNING_MODE" in
+    developer-id|adhoc)
+      ;;
+    *)
+      die "EASYTIER_SIGNING_MODE must be 'developer-id' or 'adhoc'; got '$SIGNING_MODE'."
+      ;;
+  esac
+
+  local raw_arch="$TARGET_ARCH_INPUT"
+  if [[ -z "$raw_arch" ]]; then
+    if [[ "$SIGNING_MODE" == "adhoc" ]]; then
+      raw_arch="$(uname -m)"
+    else
+      raw_arch="arm64"
+    fi
+  fi
+  case "$raw_arch" in
+    arm64|ARM64|aarch64)
+      TARGET_ARCH="arm64"
+      ;;
+    x86_64|X86_64|x64|X64)
+      TARGET_ARCH="x86_64"
+      ;;
+    *)
+      die "Unsupported EASYTIER_TARGET_ARCH: $raw_arch"
+      ;;
+  esac
+
+  if [[ "$SIGNING_MODE" == "adhoc" ]]; then
+    CODE_SIGN_IDENTITY="-"
+    CODE_SIGN_KEYCHAIN=""
+    SIGNING_TEAM_ID=""
+    PROFILE_SPECIFIER=""
+    if [[ -z "${EASYTIER_SPARKLE_FEED_URL+x}" ]]; then
+      SPARKLE_FEED_URL=""
+    fi
+    if [[ -z "${EASYTIER_SPARKLE_PUBLIC_ED_KEY+x}" ]]; then
+      SPARKLE_PUBLIC_ED_KEY=""
+    fi
+    return 0
+  fi
+
   [[ "$CODE_SIGN_IDENTITY" == "Developer ID Application:"* ]] \
     || die "EASYTIER_CODESIGN_IDENTITY must name a Developer ID Application identity."
   if [[ "$CODE_SIGN_IDENTITY" =~ \(([A-Z0-9]{10})\)$ ]]; then
@@ -192,6 +237,9 @@ validate_signing_inputs() {
 }
 
 prepare_provisioning_profile() {
+  if [[ "$SIGNING_MODE" == "adhoc" ]]; then
+    return 0
+  fi
   local expected_identifier wildcard_group profile_team profile_identifier profile_groups
   local expiration expiration_epoch now_epoch profile_uuid
 
@@ -265,6 +313,13 @@ archive_app() {
   EASYTIER_CORE_COMMIT="$core_commit"
   source "$ROOT_DIR/scripts/xcode-metadata-arguments.sh"
 
+  local code_sign_entitlements="Packaging/EasyTierMac.entitlements"
+  local application_identifier="$SIGNING_TEAM_ID.com.kkrainbow.easytier.mac"
+  if [[ "$SIGNING_MODE" == "adhoc" ]]; then
+    code_sign_entitlements=""
+    application_identifier="local.com.kkrainbow.easytier.mac"
+  fi
+
   local args=(
     -project "$PROJECT_PATH"
     -scheme "$SCHEME"
@@ -276,19 +331,25 @@ archive_app() {
     -onlyUsePackageVersionsFromResolvedFile
     -archivePath "$ARCHIVE_PATH"
     "${EASYTIER_XCODE_METADATA_ARGS[@]}"
+    "EASYTIER_ARCHS=$TARGET_ARCH"
+    "ARCHS=$TARGET_ARCH"
+    "EASYTIER_SIGNING_MODE=$SIGNING_MODE"
     "EASYTIER_SPARKLE_FEED_URL=$SPARKLE_FEED_URL"
     "EASYTIER_SPARKLE_PUBLIC_ED_KEY=$SPARKLE_PUBLIC_ED_KEY"
     "EASYTIER_DEVELOPMENT_TEAM=$SIGNING_TEAM_ID"
-    "EASYTIER_CODE_SIGN_ENTITLEMENTS=Packaging/EasyTierMac.entitlements"
+    "EASYTIER_CODE_SIGN_ENTITLEMENTS=$code_sign_entitlements"
     "EASYTIER_CODE_SIGN_IDENTITY=$CODE_SIGN_IDENTITY"
     "EASYTIER_CODE_SIGN_KEYCHAIN=$CODE_SIGN_KEYCHAIN"
     "EASYTIER_PROVISIONING_PROFILE_SPECIFIER=$PROFILE_SPECIFIER"
-    "EASYTIER_APPLICATION_IDENTIFIER=$SIGNING_TEAM_ID.com.kkrainbow.easytier.mac"
+    "EASYTIER_APPLICATION_IDENTIFIER=$application_identifier"
     "EASYTIER_OTHER_CODE_SIGN_FLAGS=$signing_flags"
   )
+  if [[ "$SIGNING_MODE" == "adhoc" ]]; then
+    args+=("ENABLE_HARDENED_RUNTIME=NO")
+  fi
   [[ "${EASYTIER_XCODE_QUIET:-1}" == "1" ]] && args=(-quiet "${args[@]}")
 
-  xcodebuild "${args[@]}" archive
+  EASYTIER_TARGET_ARCH="$TARGET_ARCH" xcodebuild "${args[@]}" archive
   [[ -d "$ARCHIVE_APP_PATH" ]] || die "Xcode archive did not contain EasyTier.app: $ARCHIVE_APP_PATH"
 }
 
@@ -300,7 +361,11 @@ export_and_verify_app() {
   mkdir -p "$(dirname "$EXPORT_APP_DIR")"
   ditto --noextattr --norsrc "$ARCHIVE_APP_PATH" "$EXPORT_APP_DIR"
   xattr -cr "$EXPORT_APP_DIR"
-  "$ROOT_DIR/scripts/verify-app.sh" "$EXPORT_APP_DIR"
+  local verify_stage="signed"
+  if [[ "$SIGNING_MODE" == "adhoc" ]]; then
+    verify_stage="adhoc"
+  fi
+  EASYTIER_EXPECTED_ARCH="$TARGET_ARCH" "$ROOT_DIR/scripts/verify-app.sh" "$EXPORT_APP_DIR" "$verify_stage"
   printf '%s\n' "$EXPORT_APP_DIR"
 }
 

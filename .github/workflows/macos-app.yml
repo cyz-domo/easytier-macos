@@ -47,6 +47,7 @@ concurrency:
 jobs:
   build:
     name: Build and test EasyTier
+    if: github.repository == 'socoldkiller/easytier-macos' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.runner == 'self-hosted' || inputs.mode == 'nightly' || inputs.mode == 'dev'))) && fromJSON('["self-hosted","macOS","ARM64","easytier-macos"]') || 'macos-26' }}
     timeout-minutes: 120
     permissions:

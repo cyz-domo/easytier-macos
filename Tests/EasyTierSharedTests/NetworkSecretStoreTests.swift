@@ -290,6 +290,48 @@ private final class RecordingNetworkSecretAuthenticationActivityObserver: Networ
     }
 }
 
+@Test func adHocModeUsesStandardKeychainWithoutDataProtectionAttributes() async throws {
+    let keychain = RecordingNetworkSecretKeychainClient()
+    keychain.updateResults = [errSecItemNotFound]
+    keychain.addResults = [errSecSuccess]
+    keychain.copyResults = [
+        (errSecSuccess, nil),
+        (errSecSuccess, Data("ad-hoc-secret".utf8) as CFData),
+        (errSecItemNotFound, nil),
+    ]
+    let store = SystemNetworkSecretStore(
+        keychain: keychain,
+        namespace: NetworkSecretKeychainNamespace(
+            service: SystemNetworkSecretStore.service,
+            accessGroup: "TEAM.com.kkrainbow.easytier.mac",
+            useDataProtectionKeychain: false
+        )
+    )
+    let config = NetworkConfig(instance_id: "adhoc-id", network_name: "office")
+
+    try await store.save("ad-hoc-secret", for: config)
+    let loaded = try await store.secret(for: config, purpose: .run)
+    let missingPresence = try await store.presence(for: config)
+
+    #expect(loaded == "ad-hoc-secret")
+    #expect(missingPresence == .missing)
+    #expect(keychain.addQueries.count == 1)
+    #expect(keychain.addQueries[0][kSecAttrAccessControl as String] == nil)
+    #expect(keychain.allQueries.allSatisfy {
+        $0[kSecUseDataProtectionKeychain as String] == nil
+            && $0[kSecAttrAccessGroup as String] == nil
+            && $0[kSecUseAuthenticationContext as String] == nil
+    })
+}
+
+@Test func signingModeDetectsAdHocInfoPlistFlag() {
+    #expect(!EasyTierSigningMode.isAdHoc(in: nil))
+    #expect(!EasyTierSigningMode.isAdHoc(in: [:]))
+    #expect(!EasyTierSigningMode.isAdHoc(in: [EasyTierSigningMode.infoPlistKey: "developer-id"]))
+    #expect(EasyTierSigningMode.isAdHoc(in: [EasyTierSigningMode.infoPlistKey: "adhoc"]))
+    #expect(EasyTierSigningMode.isAdHoc(in: [EasyTierSigningMode.infoPlistKey: " AdHoc "]))
+}
+
 private final class RecordingNetworkSecretAuthenticator: NetworkSecretAuthenticating, @unchecked Sendable {
     private let lock = NSLock()
     private let error: Error?

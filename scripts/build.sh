@@ -13,6 +13,7 @@ Commands:
   app debug|release           Build and export a signed App with Xcode.
   debug-install               Build, install, register helpers, and open Debug App.
   package                     Build the signed, notarized, verified release DMG.
+  package-adhoc               Build an ad-hoc signed, verified DMG without Developer ID credentials.
   publish                     Publish a prepared release artifact and update feeds.
   verify app|dmg <path>       Verify an App bundle or release DMG.
   install-helper              Package and validate the privileged helpers.
@@ -99,6 +100,9 @@ case "$command_name" in
       resolve_local_context release --require-release-version
     fi
     exec "$ROOT_DIR/scripts/release-artifact.sh" artifact
+    ;;
+  package-adhoc)
+    exec "$ROOT_DIR/scripts/package-adhoc.sh"
     ;;
   publish)
     exec "$ROOT_DIR/scripts/release-publish.sh" publish
